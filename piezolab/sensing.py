@@ -1,3 +1,4 @@
+import csv
 from pathlib import Path
 from typing import Any
 
@@ -6,13 +7,14 @@ import numpy as np
 
 
 class TimeSeries:
-    def __init__(self, time: np.ndarray, values: np.ndarray, label: str = '', units: str = ''):
+    def __init__(self, time: np.ndarray, values: np.ndarray, source: str | Path = '', label: str = '', units: str = ''):
         """
         Base container for a single channel of time-stamped data. ``VoltageData`` and ``ForceData`` inherit from this
         class so that the time handling (shifting, trimming, interpolating) is written once.
 
         :param time: Time array in seconds
         :param values: Measured values at each time stamp
+        :param source: Path of the file the data was read from (empty if created from arrays)
         :param label: Name of the measured quantity (used for plot labels)
         :param units: Units of the measured quantity (used for plot labels)
 
@@ -21,12 +23,12 @@ class TimeSeries:
         - values: Measured values at each time stamp
         - label: Name of the measured quantity
         - units: Units of the measured quantity
-        - source: Path of the file the data was read from (None if created from arrays)
+        - source: Path of the file the data was read from (empty if created from arrays)
         - sample_rate: Average sample rate in Hz
         - time_offset: Total time shift that has been applied to the original time array in seconds
 
         Instance methods:
-        - from_csv: (classmethod) Read the data from a raw CSV file. Implemented by each subclass.
+        - from_csv: (classmethod) Read the data from a raw CSV file.
         - shift: Shift the time array by a constant offset.
         - trim: Keep only the data between two times.
         - interpolate: Evaluate the data at new time stamps.
@@ -36,21 +38,43 @@ class TimeSeries:
         self.values = values
         self.label = label
         self.units = units
+        self.source = source
 
-        self.source: Path | None = None
-        self.sample_rate = None
+        self.sample_rate = 1/np.mean(np.diff(self.time))
         self.time_offset = 0.0
 
     @classmethod
-    def from_csv(cls, path: str | Path, **kwargs):
+    def from_csv(cls, path: str | Path, time_column=0, value_column=1, **kwargs):
         """
         Read the data from a raw CSV file.
 
         :param path: Path to the CSV file.
+        :param time_column: Index of the column containing the time stamps.
+        :param value_column: Index of the column containing the measured values (i.e. voltage or load).
         :param kwargs: Passed to the class constructor.
         :return: A new instance populated from the file.
         """
-        raise NotImplementedError
+        with open(path, 'r', newline='') as f:
+            reader = csv.reader(f)
+            data = list(reader)
+
+        data.reverse()
+        time, values = [], []
+
+        for row in data:
+            try:
+                if not row:
+                    continue
+
+                time.append(float(row[time_column]))
+                values.append(float(row[value_column]))
+            except (ValueError, IndexError):
+                break
+
+        time.reverse()
+        values.reverse()
+
+        return cls(np.array(time), np.array(values), source=path, **kwargs)
 
     def shift(self, offset: float):
         """
@@ -89,8 +113,8 @@ class TimeSeries:
 
 
 class VoltageData(TimeSeries):
-    def __init__(self, time: np.ndarray, voltage: np.ndarray, feedback_capacitance: float,
-                 feedback_resistance: float, supply_voltage: float | None = None):
+    def __init__(self, time: np.ndarray, voltage: np.ndarray, source: str | Path = '',
+                 supply_voltage: float | None = None, **kwargs):
         """
         Output voltage of the charge amplifier (for example, read by a PicoScope).
 
@@ -103,14 +127,13 @@ class VoltageData(TimeSeries):
 
         :param time: Time array in seconds
         :param voltage: Amplifier output voltage in Volts
-        :param feedback_capacitance: Feedback capacitance (Cf) in Farads
-        :param feedback_resistance: Feedback resistance (Rf) in Ohms
+        :param source: Path of the file the data was read from (empty if created from arrays)
         :param supply_voltage: Op amp supply voltage in Volts. Used to flag saturated samples. None skips the check.
 
         Instance attributes (in addition to TimeSeries):
         - voltage: Alias of values
-        - feedback_capacitance: Feedback capacitance (Cf) in Farads
-        - feedback_resistance: Feedback resistance (Rf) in Ohms
+        - feedback_capacitance: Feedback capacitance (Cf) in Farads (required)
+        - feedback_resistance: Feedback resistance (Rf) in Ohms (required)
         - supply_voltage: Op amp supply voltage in Volts
         - time_constant: Feedback time constant (tau = Rf*Cf) in seconds
         - cutoff_frequency: Low-frequency corner (f_L = 1/(2*pi*Rf*Cf)) in Hz
@@ -124,9 +147,9 @@ class VoltageData(TimeSeries):
         - compensate_droop: Undo the exponential decay caused by Rf.
         - saturated: Find the samples where the output is clipped at 0 V or at the supply voltage.
         """
-        super().__init__(time, voltage, label='Voltage', units='V')
-        self.feedback_capacitance = feedback_capacitance
-        self.feedback_resistance = feedback_resistance
+        super().__init__(time, voltage, source=source, label='Voltage', units='V')
+        self.feedback_capacitance = kwargs['feedback_capacitance']
+        self.feedback_resistance = kwargs['feedback_resistance']
         self.supply_voltage = supply_voltage
 
         self.time_constant = self.feedback_resistance*self.feedback_capacitance
@@ -139,21 +162,6 @@ class VoltageData(TimeSeries):
     @property
     def voltage(self) -> np.ndarray:
         return self.values
-
-    # noinspection bad-assignment
-    @classmethod
-    def from_csv(cls, path: str | Path, feedback_capacitance: float = None, feedback_resistance: float = None,
-                 **kwargs) -> 'VoltageData':
-        """
-        Read a PicoScope CSV export.
-
-        :param path: Path to the CSV file.
-        :param feedback_capacitance: Feedback capacitance (Cf) in Farads
-        :param feedback_resistance: Feedback resistance (Rf) in Ohms
-        :param kwargs: Passed to the class constructor.
-        :return: A new VoltageData instance.
-        """
-        raise NotImplementedError
 
     def remove_baseline(self, window: tuple[float, float] | None = None):
         """
@@ -182,42 +190,29 @@ class VoltageData(TimeSeries):
 
 
 class ForceData(TimeSeries):
-    def __init__(self, time: np.ndarray, force: np.ndarray, position: np.ndarray | None = None):
+    def __init__(self, time: np.ndarray, force: np.ndarray, source: str | Path = ''):
         """
         Reference force from a load frame (for example, a Frank Bacon machine). Compression is positive.
 
         :param time: Time array in seconds
         :param force: Load in Newtons
-        :param position: Optional crosshead position in mm
+        :param source: Path of the file the data was read from (empty if created from arrays)
 
         Instance attributes (in addition to TimeSeries):
         - force: Alias of values
-        - position: Crosshead position in mm (None if not given)
         - baseline: Zero-load force offset in Newtons
 
         Instance methods (in addition to TimeSeries):
         - from_csv: (classmethod) Read a Frank Bacon CSV export.
         - remove_baseline: Find and subtract the zero-load force offset.
         """
-        super().__init__(time, force, label='Force', units='N')
-        self.position = position
+        super().__init__(time, force, source=source, label='Force', units='N')
 
         self.baseline = 0.0
 
     @property
     def force(self) -> np.ndarray:
         return self.values
-
-    @classmethod
-    def from_csv(cls, path: str | Path, **kwargs) -> 'ForceData':
-        """
-        Read a Frank Bacon CSV export.
-
-        :param path: Path to the CSV file.
-        :param kwargs: Passed to the class constructor.
-        :return: A new ForceData instance.
-        """
-        raise NotImplementedError
 
     def remove_baseline(self, window: tuple[float, float] | None = None):
         """
@@ -228,7 +223,6 @@ class ForceData(TimeSeries):
         pass
 
 
-# noinspection pep8-naming
 class ForceCalibration:
     def __init__(self, voltage_data: VoltageData, force_data: ForceData, n_discs: int = 1):
         """
