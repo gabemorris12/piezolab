@@ -11,6 +11,7 @@ It provides:
 - Optional nonlinear fitting with `scipy.optimize.curve_fit`
 - A weighted least-squares fit for noisy or resonance-sensitive datasets
 - Bundled sample datasets for quick testing and examples
+- Force calibration of `d33` for a piezo stack read through a charge amplifier, from Python or the command line
 
 ## Installation
 
@@ -223,6 +224,29 @@ frequency, magnitude, phase_deg = get_data("messy_sweep_data")
 - impedance magnitude array
 - impedance phase array in degrees
 
+## Force Calibration
+
+`piezolab.sensing` calibrates `d33` from a charge amplifier's output voltage and a reference load-frame force recorded
+during the same test. The two records are aligned in time, resampled to a common rate, and fit with
+`V = (d33*N/Cf)*F`, where `N` is the number of discs and `Cf` is the feedback capacitance.
+
+```bash
+piezolab calibration -v voltage.csv -f force.csv -c 1.935e-6 -r 20.73e6 -n 10 -s 5
+```
+
+`-c` is `Cf` in F, `-r` is `Rf` in ohms, `-n` is the number of discs, and `-s` (optional) is the op amp supply voltage.
+This prints a summary (including `d33` and the force-from-voltage factor) and plots the raw, aligned, and
+measured vs. predicted force. `examples/sensing_calibration.py` does the same in Python.
+
+Assumptions:
+
+- The amplifier has no bias voltage (it is not bipolar), so the output only spans 0 V to the supply voltage. Only
+  compressive force is measured, and samples clipped at either rail are left out of the fit.
+- Loading is quasi-static. The `Rf*Cf` droop is not compensated yet, so long holds bias `d33` low.
+- Each CSV has its numeric data at the end of the file (header rows above it are skipped), with time in the first
+  column and voltage or force in the second. Time must be in s, voltage in V, and force in N. No unit conversion is
+  done.
+
 ## Example Scripts
 
 The `examples/` folder shows a few typical workflows:
@@ -230,6 +254,7 @@ The `examples/` folder shows a few typical workflows:
 - `examples/clean_data.py`: clean resonant data with weighted least-squares fitting
 - `examples/messy_data.py`: messy sweep data with automatically estimated off-resonance capacitance
 - `examples/messy_resonant_data.py`: messy resonant data with manually constrained off-resonance capacitance
+- `examples/sensing_calibration.py`: `d33` force calibration from a voltage file and a force file
 
 ## Notes and Assumptions
 
