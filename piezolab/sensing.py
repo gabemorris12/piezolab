@@ -171,13 +171,11 @@ class VoltageData(TimeSeries):
         - supply_voltage: Op amp supply voltage in Volts
         - time_constant: Feedback time constant (tau = Rf*Cf) in seconds
         - cutoff_frequency: Low-frequency corner (f_L = 1/(2*pi*Rf*Cf)) in Hz
-        - baseline: Zero-load voltage offset in Volts
         - charge: Charge (Q = Cf*V) in Coulombs
         - compensated_voltage: Voltage with the Rf*Cf droop removed
 
         Instance methods (in addition to TimeSeries):
         - from_csv: (classmethod) Read a PicoScope CSV export.
-        - remove_baseline: Find and subtract the zero-load voltage offset.
         - compensate_droop: Undo the exponential decay caused by Rf.
         - saturated: Find the samples where the output is clipped at 0 V or at the supply voltage.
         """
@@ -189,21 +187,12 @@ class VoltageData(TimeSeries):
         self.time_constant = self.feedback_resistance*self.feedback_capacitance
         self.cutoff_frequency = 1/(2*np.pi*self.time_constant)
 
-        self.baseline = 0.0
         self.charge = None
         self.compensated_voltage = None
 
     @property
     def voltage(self) -> np.ndarray:
         return self.values
-
-    def remove_baseline(self, window: tuple[float, float] | None = None):
-        """
-        Find and subtract the zero-load voltage offset.
-
-        :param window: Time window (start, end) in seconds known to be unloaded. None uses the start of the record.
-        """
-        pass
 
     def compensate_droop(self) -> np.ndarray:
         """
@@ -213,14 +202,21 @@ class VoltageData(TimeSeries):
         """
         pass
 
-    def saturated(self, tolerance: float = 0.01) -> np.ndarray:
+    def saturated(self, tolerance: float = 0.05, voltage: np.ndarray | None = None) -> np.ndarray:
         """
-        Find the samples where the output is clipped at 0 V or at the supply voltage.
+        Find the samples where the output is clipped at 0 V or at the supply voltage. With no bias voltage, the output
+        cannot go below 0 V, so a load that would drive it negative (for example, unloading after the output has
+        drooped) reads as 0 V instead.
 
         :param tolerance: Distance in Volts from a rail that counts as clipped.
+        :param voltage: Voltage array to check. None checks this record's own voltage.
         :return: Boolean mask that is True for clipped samples.
         """
-        pass
+        voltage = self.voltage if voltage is None else voltage
+        clipped = voltage <= tolerance
+        if self.supply_voltage is not None:
+            clipped |= voltage >= self.supply_voltage - tolerance
+        return clipped
 
 
 class ForceData(TimeSeries):
@@ -234,28 +230,15 @@ class ForceData(TimeSeries):
 
         Instance attributes (in addition to TimeSeries):
         - force: Alias of values
-        - baseline: Zero-load force offset in Newtons
 
         Instance methods (in addition to TimeSeries):
         - from_csv: (classmethod) Read a Frank Bacon CSV export.
-        - remove_baseline: Find and subtract the zero-load force offset.
         """
         super().__init__(time, force, source=source, label='Force', units='N')
-
-        self.baseline = 0.0
 
     @property
     def force(self) -> np.ndarray:
         return self.values
-
-    def remove_baseline(self, window: tuple[float, float] | None = None):
-        """
-        Find and subtract the zero-load force offset.
-
-        :param window: Time window (start, end) in seconds known to be unloaded. None uses the end of the record.
-        """
-        pass
-
 
 class ForceCalibration:
     def __init__(self, voltage_data: VoltageData, force_data: ForceData, n_discs: int = 1):
@@ -281,15 +264,14 @@ class ForceCalibration:
         - mask: Boolean mask of the common samples used in the fit (excludes clipped and unloaded samples)
         - sensitivity: Fitted sensitivity (V/F = d33*N/Cf) in V/N
         - d33: Fitted piezoelectric coefficient per disc in C/N
-        - r_squared: Coefficient of determination of the fit
+        - r_squared: Coefficient of determination of the fit (V against F through the origin, over the masked samples)
 
         Instance methods:
         - align: Find the time offset between the two records.
         - resample: Put both records on a common time array.
         - fit: Fit d33 from the aligned data.
         - predict_force: Convert a voltage to force using the fitted d33.
-        - plot_alignment: Plot both records against time after alignment.
-        - plot_calibration: Plot voltage against force with the fitted line.
+        - plot: Plot the raw records, the aligned records, and the measured and predicted force.
         - summarize: Print a summary of the calibration.
         """
         self.voltage_data = voltage_data
@@ -373,24 +355,58 @@ class ForceCalibration:
         self.voltage = self.voltage_data.interpolate(self.time)
         self.force = self.force_data.interpolate(self.time)
 
-    def fit(self) -> float:
+    def fit(self, min_force: float = 0.05, max_rate: float = 0.05, tolerance: float = 0.05) -> float:
         """
-        Fit d33 from the aligned, resampled data.
+        Fit d33 from the aligned, resampled data with least squares through the origin,
 
+            V = k*F,    k = sum(V*F)/sum(F^2),    d33 = k*Cf/N
+
+        Only some samples are used (stored in self.mask). A sample is left out when:
+
+        - The voltage is clipped at 0 V or at the supply voltage, since the voltage no longer follows the force there.
+        - The force is below min_force times the peak force. Unloaded samples carry no information about the slope.
+        - The force changes faster than max_rate times the peak rate of change. On the loading and unloading edges, a
+          few milliseconds of alignment error becomes a large voltage error.
+
+        :param min_force: Smallest force used, as a fraction of the peak force.
+        :param max_rate: Largest |dF/dt| used, as a fraction of the peak |dF/dt|.
+        :param tolerance: Distance in Volts from a rail that counts as clipped.
         :return: The fitted d33 in C/N.
         """
-        pass
+        if self.time is None:
+            self.resample()
+
+        rate = np.abs(np.gradient(self.force, self.time))
+        self.mask = ~self.voltage_data.saturated(tolerance, voltage=self.voltage)
+        self.mask &= self.force > min_force*np.max(self.force)
+        # noinspection unsupported-operator
+        self.mask &= rate < max_rate*np.max(rate)
+        if not np.any(self.mask):
+            raise ValueError('No samples are left to fit. Loosen min_force, max_rate or tolerance.')
+
+        voltage, force = self.voltage[self.mask], self.force[self.mask]
+        self.sensitivity = np.sum(voltage*force)/np.sum(force**2)
+        self.d33 = self.sensitivity*self.voltage_data.feedback_capacitance/self.n_discs
+
+        residual = voltage - self.sensitivity*force
+        self.r_squared = 1 - np.sum(residual**2)/np.sum((voltage - np.mean(voltage))**2)
+        return self.d33
 
     def predict_force(self, voltage: float | np.ndarray) -> float | np.ndarray:
         """
-        Convert an amplifier voltage to force using the fitted d33.
+        Convert an amplifier voltage to force using the fitted d33,
+
+            F = V*Cf/(d33*N)
 
         :param voltage: Amplifier output voltage in Volts.
         :return: Force in Newtons.
         """
-        pass
+        if self.d33 is None:
+            self.fit()
 
-    def plot_alignment(self) -> tuple[plt.Figure, np.ndarray, list[Any]]:
+        return voltage*self.voltage_data.feedback_capacitance/(self.d33*self.n_discs)
+
+    def plot(self) -> tuple[plt.Figure, np.ndarray, list[Any]]:
         """
         Plot the calibration data in three stacked panels:
 
@@ -401,8 +417,8 @@ class ForceCalibration:
         :return: A tuple containing the matplotlib Figure, the array of three Axes objects (one per panel), and a list
                  of the two twin Axes holding the force in the first and second panels.
         """
-        if self.time is None:
-            self.resample()
+        if self.d33 is None:
+            self.fit()
 
         color_cycle = plt.rcParams['axes.prop_cycle'].by_key()['color']
         voltage_color, force_color = color_cycle[0], color_cycle[1]
@@ -430,10 +446,11 @@ class ForceCalibration:
             force_ax.grid(visible=False)
 
         # Panel 3: measured force and the force predicted from the voltage
-        # TODO: Once fit() and predict_force() are implemented, plot the measured force and the prediction here, e.g.
-        #   ax[2].plot(self.time, self.force, color=force_color, label='Measured Force (N)')
-        #   ax[2].plot(self.time, self.predict_force(self.voltage), ls='--', label='Predicted Force (N)')
-        #   ax[2].legend()
+        ax[2].plot(self.time, self.force, color=force_color, label='Measured Force (N)', zorder=2)
+        ax[2].plot(self.time, self.predict_force(self.voltage), color=voltage_color, ls='--',
+                   label='Predicted Force (N)', zorder=2)
+        # noinspection string-format
+        ax[2].legend(title=f'$d_{{33}}$ = {self.d33*1e12:.1f} pC/N', loc='upper left')
         ax[2].set_ylabel('Force (N)')
 
         for axes in ax:
@@ -441,19 +458,29 @@ class ForceCalibration:
 
         return fig, ax, twin_ax
 
-    def plot_calibration(self) -> tuple[plt.Figure, Any]:
-        """
-        Plot voltage against force with the fitted line.
-
-        :return: A tuple containing the matplotlib Figure and Axes.
-        """
-        pass
-
     def summarize(self):
         """
         Print a summary of the calibration.
         """
-        pass
+        if self.d33 is None:
+            self.fit()
+
+        force_error = self.force[self.mask] - self.predict_force(self.voltage[self.mask])
+        rms_error = np.sqrt(np.mean(force_error**2))
+
+        # noinspection string-format
+        print(f"""Force Calibration Summary
+-------------------------
+Voltage file:          {self.voltage_data.source}
+Force file:            {self.force_data.source}
+Feedback capacitance:  {self.voltage_data.feedback_capacitance:.4e} F
+Number of discs:       {self.n_discs}
+Time offset:           {self.time_offset:.4f} s
+Samples used in fit:   {np.sum(self.mask)} of {len(self.time)}
+Sensitivity (V/F):     {self.sensitivity*1e3:.4f} mV/N
+d33 per disc:          {self.d33*1e12:.2f} pC/N
+R^2 (V vs F):          {self.r_squared:.5f}
+RMS force error:       {rms_error:.2f} N (over the samples used in the fit)""")
 
 
 def _moving_average(values: np.ndarray, window: int) -> np.ndarray:
