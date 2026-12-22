@@ -25,6 +25,8 @@ class TimeSeries:
         - label: Name of the measured quantity
         - units: Units of the measured quantity
         - source: Path of the file the data was read from (empty if created from arrays)
+        - raw_time: Copy of the original time array. Not changed by shift or trim.
+        - raw_values: Copy of the original values. Not changed by trim.
         - sample_rate: Average sample rate in Hz
         - time_offset: Total time shift that has been applied to the original time array in seconds
 
@@ -37,6 +39,8 @@ class TimeSeries:
         """
         self.time = time
         self.values = values
+        self.raw_time = np.array(time, copy=True)
+        self.raw_values = np.array(values, copy=True)
         self.label = label
         self.units = units
         self.source = source
@@ -88,7 +92,7 @@ class TimeSeries:
 
     def trim(self, start: float | None = None, end: float | None = None):
         """
-        Keep only the data between two times.
+        Keep only the data between two times. The original data stays in raw_time and raw_values.
 
         :param start: Start time in seconds. None keeps the beginning.
         :param end: End time in seconds. None keeps the end.
@@ -386,31 +390,56 @@ class ForceCalibration:
         """
         pass
 
-    def plot_alignment(self) -> tuple[plt.Figure, Any, Any]:
+    def plot_alignment(self) -> tuple[plt.Figure, np.ndarray, list[Any]]:
         """
-        Plot the voltage and force records against time after alignment.
+        Plot the calibration data in three stacked panels:
 
-        :return: A tuple containing the matplotlib Figure and the two Axes objects for voltage and force.
+        1. The raw voltage and force records on their own clocks, before alignment.
+        2. The voltage and force on the common time array after alignment and resampling.
+        3. The force and the force predicted from the voltage with the fitted d33.
+
+        :return: A tuple containing the matplotlib Figure, the array of three Axes objects (one per panel), and a list
+                 of the two twin Axes holding the force in the first and second panels.
         """
         if self.time is None:
             self.resample()
 
         color_cycle = plt.rcParams['axes.prop_cycle'].by_key()['color']
+        voltage_color, force_color = color_cycle[0], color_cycle[1]
 
-        fig, ax = plt.subplots()
-        ax2 = ax.twinx()
+        fig, ax = plt.subplots(nrows=3, ncols=1, layout='constrained')
+        twin_ax = [ax[0].twinx(), ax[1].twinx()]
 
-        line1, = ax.plot(self.time, self.voltage, label='Voltage (V)', zorder=2)
-        line2, = ax2.plot(self.time, self.force, color=color_cycle[1], label='Force (N)', zorder=2)
+        # Panel 1: raw records, each on its own clock
+        line1, = ax[0].plot(self.voltage_data.raw_time, self.voltage_data.raw_values, color=voltage_color,
+                            label='Voltage (V)', zorder=2)
+        line2, = twin_ax[0].plot(self.force_data.raw_time, self.force_data.raw_values, color=force_color,
+                                 label='Force (N)', zorder=2)
+        ax[0].legend(handles=[line1, line2], title='Raw (not aligned)', loc='upper left')
 
-        ax.set_xlabel('Time (s)')
-        ax.set_ylabel('Voltage (V)')
-        ax2.set_ylabel('Force (N)')
-        ax2.grid(visible=False)
+        # Panel 2: aligned and resampled onto the common time array
+        line1, = ax[1].plot(self.time, self.voltage, color=voltage_color, label='Voltage (V)', zorder=2)
+        line2, = twin_ax[1].plot(self.time, self.force, color=force_color, label='Force (N)', zorder=2)
         # noinspection string-format
-        ax.legend(handles=[line1, line2], title=f'Offset = {self.time_offset:.4f} s')
+        ax[1].legend(handles=[line1, line2], title=f'Aligned (offset = {self.time_offset:.4f} s)',
+                     loc='upper left')
 
-        return fig, ax, ax2
+        for voltage_ax, force_ax in zip(ax[:2], twin_ax):
+            voltage_ax.set_ylabel('Voltage (V)')
+            force_ax.set_ylabel('Force (N)')
+            force_ax.grid(visible=False)
+
+        # Panel 3: measured force and the force predicted from the voltage
+        # TODO: Once fit() and predict_force() are implemented, plot the measured force and the prediction here, e.g.
+        #   ax[2].plot(self.time, self.force, color=force_color, label='Measured Force (N)')
+        #   ax[2].plot(self.time, self.predict_force(self.voltage), ls='--', label='Predicted Force (N)')
+        #   ax[2].legend()
+        ax[2].set_ylabel('Force (N)')
+
+        for axes in ax:
+            axes.set_xlabel('Time (s)')
+
+        return fig, ax, twin_ax
 
     def plot_calibration(self) -> tuple[plt.Figure, Any]:
         """
