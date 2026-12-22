@@ -4,6 +4,7 @@ from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
+from scipy.signal import correlate, correlation_lags
 
 
 class TimeSeries:
@@ -82,7 +83,8 @@ class TimeSeries:
 
         :param offset: Time in seconds to add to every time stamp.
         """
-        pass
+        self.time = self.time + offset
+        self.time_offset += offset
 
     def trim(self, start: float | None = None, end: float | None = None):
         """
@@ -91,16 +93,35 @@ class TimeSeries:
         :param start: Start time in seconds. None keeps the beginning.
         :param end: End time in seconds. None keeps the end.
         """
-        pass
+        keep = np.ones_like(self.time, dtype=bool)
+        if start is not None:
+            keep &= self.time >= start
+        if end is not None:
+            keep &= self.time <= end
 
-    def interpolate(self, time: np.ndarray) -> np.ndarray:
+        self.time = self.time[keep]
+        self.values = self.values[keep]
+
+    def interpolate(self, time: np.ndarray, average: bool = True) -> np.ndarray:
         """
-        Evaluate the data at new time stamps.
+        Evaluate the data at new time stamps using linear interpolation. Time stamps outside the span of the record
+        are returned as NaN.
+
+        When the new time stamps are spaced further apart than the original samples (downsampling), the data is first
+        smoothed with a moving average one new time step wide. Otherwise, linear interpolation would pick individual
+        noisy samples and the noise would alias into the result.
 
         :param time: Time stamps in seconds at which to evaluate the data.
+        :param average: Apply the moving average when downsampling.
         :return: The interpolated values.
         """
-        pass
+        values = self.values
+        if average and len(time) > 1:
+            window = int(round(np.mean(np.diff(time))*self.sample_rate))
+            if window > 1:
+                values = _moving_average(values, window)
+
+        return np.interp(time, self.time, values, left=np.nan, right=np.nan)
 
     def plot(self, ax: plt.Axes | None = None) -> tuple[Any, plt.Axes]:
         """
@@ -285,9 +306,46 @@ class ForceCalibration:
         """
         Find the time offset between the voltage and force records and apply it to the voltage record.
 
-        :return: The time offset in seconds.
+        Both records are put on a grid at the slower of the two sample rates and differentiated, so that the sharp
+        loading and unloading edges dominate. The derivatives are normalized and cross-correlated, and the lag of the
+        correlation peak is the offset. A parabola through the peak and its two neighbors gives the offset to a
+        fraction of a grid step. The slow droop of the uncompensated voltage barely changes its derivative, so the
+        alignment does not need the droop to be removed first.
+
+        Calling this again after the records are aligned finds an additional offset near zero, and time_offset stays
+        the total shift applied to the voltage record.
+
+        :return: The total time offset applied to the voltage record in seconds.
         """
-        pass
+        rate = min(self.voltage_data.sample_rate, self.force_data.sample_rate)
+
+        def normalized_derivative(series: TimeSeries) -> np.ndarray:
+            n = int(np.floor((series.time[-1] - series.time[0])*rate)) + 1
+            grid = series.time[0] + np.arange(n)/rate
+            derivative = np.gradient(series.interpolate(grid), grid)
+            derivative -= np.mean(derivative)
+            return derivative/np.linalg.norm(derivative)
+
+        dv = normalized_derivative(self.voltage_data)
+        df = normalized_derivative(self.force_data)
+
+        correlation = correlate(df, dv, mode='full')
+        lags = correlation_lags(len(df), len(dv), mode='full')
+        peak = int(np.argmax(correlation))
+
+        # Sub-sample refinement with a parabola through the peak and its neighbors
+        fraction = 0.0
+        if 0 < peak < len(correlation) - 1:
+            y0, y1, y2 = correlation[peak - 1:peak + 2]
+            denominator = y0 - 2*y1 + y2
+            if denominator != 0:
+                fraction = 0.5*(y0 - y2)/denominator
+
+        # Lag of the grids plus the difference in the grids' start times
+        offset = (lags[peak] + fraction)/rate + self.force_data.time[0] - self.voltage_data.time[0]
+        self.voltage_data.shift(offset)
+        self.time_offset = self.voltage_data.time_offset
+        return self.time_offset
 
     def resample(self, sample_rate: float | None = None):
         """
@@ -295,7 +353,21 @@ class ForceCalibration:
 
         :param sample_rate: Sample rate of the common time array in Hz. None uses the slower of the two records.
         """
-        pass
+        if self.time_offset is None:
+            self.align()
+
+        if sample_rate is None:
+            sample_rate = min(self.voltage_data.sample_rate, self.force_data.sample_rate)
+
+        start = max(self.voltage_data.time[0], self.force_data.time[0])
+        end = min(self.voltage_data.time[-1], self.force_data.time[-1])
+        if end <= start:
+            raise ValueError('The voltage and force records do not overlap in time. Check the alignment.')
+
+        n = int(np.floor((end - start)*sample_rate)) + 1
+        self.time = start + np.arange(n)/sample_rate
+        self.voltage = self.voltage_data.interpolate(self.time)
+        self.force = self.force_data.interpolate(self.time)
 
     def fit(self) -> float:
         """
@@ -320,7 +392,25 @@ class ForceCalibration:
 
         :return: A tuple containing the matplotlib Figure and the two Axes objects for voltage and force.
         """
-        pass
+        if self.time is None:
+            self.resample()
+
+        color_cycle = plt.rcParams['axes.prop_cycle'].by_key()['color']
+
+        fig, ax = plt.subplots()
+        ax2 = ax.twinx()
+
+        line1, = ax.plot(self.time, self.voltage, label='Voltage (V)', zorder=2)
+        line2, = ax2.plot(self.time, self.force, color=color_cycle[1], label='Force (N)', zorder=2)
+
+        ax.set_xlabel('Time (s)')
+        ax.set_ylabel('Voltage (V)')
+        ax2.set_ylabel('Force (N)')
+        ax2.grid(visible=False)
+        # noinspection string-format
+        ax.legend(handles=[line1, line2], title=f'Offset = {self.time_offset:.4f} s')
+
+        return fig, ax, ax2
 
     def plot_calibration(self) -> tuple[plt.Figure, Any]:
         """
@@ -335,3 +425,16 @@ class ForceCalibration:
         Print a summary of the calibration.
         """
         pass
+
+
+def _moving_average(values: np.ndarray, window: int) -> np.ndarray:
+    """
+    Centered moving average that keeps the length of the array. Near the ends, only the samples inside the array are
+    averaged, so the ends are not pulled toward zero.
+
+    :param values: Values to smooth.
+    :param window: Number of samples in the window.
+    :return: The smoothed values.
+    """
+    kernel = np.ones(window)
+    return np.convolve(values, kernel, mode='same')/np.convolve(np.ones_like(values), kernel, mode='same')
