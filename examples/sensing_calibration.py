@@ -5,7 +5,7 @@ so only compressive forces are considered.
 from piezolab.sensing import VoltageData, ForceData, ForceCalibration
 import matplotlib.pyplot as plt
 
-plt.style.use('../maroon_py.mplstyle')
+# plt.style.use('../maroon_py.mplstyle')
 
 voltage = VoltageData.from_csv('../data/Fhold_ladder_picoscope.csv', feedback_capacitance=1.935e-6,
                                feedback_resistance=20.73e6, supply_voltage=5)
