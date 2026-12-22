@@ -63,7 +63,7 @@ class TimeSeries:
 
         for row in data:
             try:
-                if not row:
+                if not any(cell.strip() for cell in row):
                     continue
 
                 time.append(float(row[time_column]))
@@ -102,14 +102,23 @@ class TimeSeries:
         """
         pass
 
-    def plot(self, ax: Any = None) -> tuple[plt.Figure, Any]:
+    def plot(self, ax: plt.Axes | None = None) -> tuple[Any, plt.Axes]:
         """
         Plot the data against time.
 
         :param ax: Optional matplotlib Axes to draw on. A new figure is made if None.
         :return: A tuple containing the matplotlib Figure and Axes.
         """
-        pass
+        if ax is None:
+            fig, ax = plt.subplots()
+        else:
+            fig = ax.figure
+
+        ax.plot(self.time, self.values, label=f'{self.label} ({self.units})')
+        ax.set_xlabel('Time (s)')
+        ax.legend()
+
+        return fig, ax
 
 
 class VoltageData(TimeSeries):
