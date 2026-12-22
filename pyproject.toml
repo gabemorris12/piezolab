@@ -29,6 +29,9 @@ dependencies = [
     "scipy>=1.17.1"
 ]
 
+[project.scripts]
+piezolab = "piezolab.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/gabemorris12/piezolab"
 Repository = "https://github.com/gabemorris12/piezolab"

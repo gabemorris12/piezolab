@@ -255,6 +255,7 @@ class ForceData(TimeSeries):
     def force(self) -> np.ndarray:
         return self.values
 
+
 class ForceCalibration:
     def __init__(self, voltage_data: VoltageData, force_data: ForceData, n_discs: int = 1):
         """
