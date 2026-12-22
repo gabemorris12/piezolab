@@ -467,6 +467,7 @@ class ForceCalibration:
 
         force_error = self.force[self.mask] - self.predict_force(self.voltage[self.mask])
         rms_error = np.sqrt(np.mean(force_error**2))
+        force_per_volt = self.voltage_data.feedback_capacitance/(self.d33*self.n_discs)
 
         # noinspection string-format
         print(f"""Force Calibration Summary
@@ -474,13 +475,16 @@ class ForceCalibration:
 Voltage file:          {self.voltage_data.source}
 Force file:            {self.force_data.source}
 Feedback capacitance:  {self.voltage_data.feedback_capacitance:.4e} F
+Feedback resistance:   {self.voltage_data.feedback_resistance:.4e} Ohm
 Number of discs:       {self.n_discs}
 Time offset:           {self.time_offset:.4f} s
 Samples used in fit:   {np.sum(self.mask)} of {len(self.time)}
 Sensitivity (V/F):     {self.sensitivity*1e3:.4f} mV/N
 d33 per disc:          {self.d33*1e12:.2f} pC/N
 R^2 (V vs F):          {self.r_squared:.5f}
-RMS force error:       {rms_error:.2f} N (over the samples used in the fit)""")
+RMS force error:       {rms_error:.2f} N (over the samples used in the fit)
+
+Force from voltage:    F = Cf/(d33*N)*V = {force_per_volt:.2f} N/V * V""")
 
 
 def _moving_average(values: np.ndarray, window: int) -> np.ndarray:
