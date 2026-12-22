@@ -1,33 +1,23 @@
 # PiezoLab
 
-PiezoLab is a Python package for working with piezoelectric impedance data and extracting Butterworth-Van Dyke (BVD) 
-equivalent circuit parameters from frequency sweeps.
+PiezoLab is a Python package for analyzing piezoelectric transducers. It provides two tools:
 
-It provides:
-
-- An `Impedance` class for turning magnitude/phase data into complex impedance and admittance
-- Automatic estimation of resonant and anti-resonant frequencies
-- Initial BVD parameter extraction for `R1`, `C0`, `Qm`, `C1`, and `L1`
-- Optional nonlinear fitting with `scipy.optimize.curve_fit`
-- A weighted least-squares fit for noisy or resonance-sensitive datasets
-- Bundled sample datasets for quick testing and examples
-- Force calibration of `d33` for a piezo stack read through a charge amplifier, from Python or the command line
+- **Impedance analysis**: turn an impedance sweep into Butterworth-Van Dyke (BVD) equivalent circuit parameters
+  (`R1`, `C0`, `Qm`, `C1`, `L1`), with optional nonlinear fitting.
+- **Force calibration**: calibrate `d33` of a piezo stack read through a charge amplifier, using a reference force
+  from a load frame, from Python or the command line.
 
 ## Installation
-
-PiezoLab can be installed with pip
 
 ```bash
 pip install piezolab
 ```
 
-For editable development installs, clone the repository and run:
+For an editable development install, clone the repository and run `pip install -e .`.
 
-```bash
-pip install -e .
-```
+## Minimal Workflow
 
-## Quick Start
+### Impedance Analysis
 
 ```python
 import matplotlib.pyplot as plt
@@ -46,197 +36,74 @@ impedance.summarize()
 plt.show()
 ```
 
-This will show the real admittance and impedance plots as well as the fitted impedance magnitude and phase as shown
-below.
-
 ![image not found](https://github.com/gabemorris12/piezolab/raw/master/images/plot_real.png)
 
 ![image not found](https://github.com/gabemorris12/piezolab/raw/master/images/clean_data_impedance.png)
 
-## Data Model
-
-Create an `Impedance` object from three NumPy arrays:
-
-- `frequency`: frequency in Hz
-- `impedance_magnitude`: impedance magnitude in ohms
-- `impedance_phase_deg`: impedance phase in degrees
+### Force Calibration
 
 ```python
-from piezolab import Impedance
+import matplotlib.pyplot as plt
 
-imp = Impedance(frequency, impedance_magnitude, impedance_phase_deg)
+from piezolab.sensing import VoltageData, ForceData, ForceCalibration
+
+voltage = VoltageData.from_csv('voltage.csv', feedback_capacitance=1.935e-6, feedback_resistance=20.73e6,
+                               supply_voltage=5)
+force = ForceData.from_csv('force.csv')
+
+calibration = ForceCalibration(voltage, force, n_discs=10)
+calibration.align()
+calibration.resample()
+calibration.fit()
+calibration.summarize()
+
+calibration.plot()
+plt.show()
 ```
 
-During initialization, the class computes:
-
-- `impedance_complex`
-- `angular_frequency`
-- `admittance_complex`
-- `real_impedance`
-- `real_admittance`
-- `admittance_phase_deg`
-
-It also calls `resolve_resonance()` automatically to estimate the main BVD parameters.
-
-## Resolved Parameters
-
-After initialization, these attributes are available:
-
-- `resonant_frequency` (`fR`)
-- `anti_resonant_frequency` (`fA`)
-- `motional_resistance` (`R1`)
-- `static_capacitance` (`C0`)
-- `resonant_quality_factor` (`Qm`)
-- `motional_capacitance` (`C1`)
-- `motional_inductance` (`L1`)
-
-These values are first estimated directly from the measured impedance/admittance response, then can be refined with
-fitting.
-
-## Fitting Methods
-
-### `curve_fit()`
-
-Uses `scipy.optimize.curve_fit` to fit the BVD model to the real and imaginary parts of the impedance.
-
-```python
-imp.curve_fit()
-```
-
-Optional off-resonance capacitance constraint:
-
-```python
-imp.curve_fit(off_res_cap=True)
-imp.curve_fit(off_res_cap=120e-9)
-```
-
-Behavior:
-
-- `off_res_cap=None` or `False`: fit `C0`, `C1`, `R1`, and `L1`
-- `off_res_cap=True`: estimate off-resonance capacitance from early low-frequency points and constrain the fit
-- `off_res_cap=<float>`: use a manually supplied off-resonance capacitance value
-
-If your dataset does not provide enough off-resonance points with `off_res_cap=True`, then a warning will be issued as 
-the estimate may be inaccurate. In that case, consider manually providing the float value.
-
-### `least_squares_fit()`
-
-Uses `scipy.optimize.least_squares` with nonnegative parameter bounds and optional weighting near resonance.
-
-```python
-result = imp.least_squares_fit(
-    resonance_weight=5.0,
-    resonance_width=None,
-    frequency_weights=None,
-    off_res_cap=None,
-)
-```
-
-Key options:
-
-- `resonance_weight`: increases the importance of points near `fR`
-- `resonance_width`: width of the resonance weighting window in rad/s
-- `frequency_weights`: custom weight array matching the frequency array shape
-- `off_res_cap`: same constrained-fit options as `curve_fit()`
-
-This method is the better starting point when:
-
-- the resonance region matters more than off-resonance behavior
-- you want direct control over weighting
-
-## Plotting
-
-### `plot_real()`
-
-Plots:
-
-- real admittance vs frequency
-- real impedance vs frequency
-- markers for `fR` and `fA`
-
-```python
-fig, ax_admittance, ax_impedance = imp.plot_real()
-```
-
-### `plot_impedance()`
-
-Plots:
-
-- measured impedance magnitude
-- measured phase
-- BVD equivalent circuit magnitude overlay
-
-```python
-fig, ax_mag, ax_phase = imp.plot_impedance()
-```
-
-`plot_impedance()` overlays the model response generated from the current fitted or estimated parameters, so it is most
-useful after `curve_fit()` or `least_squares_fit()`.
-
-## Summary Output
-
-`summarize()` prints the extracted BVD model parameters and an ASCII representation of the equivalent circuit:
-
-```python
-imp.summarize()
-```
-
-The documented circuit is:
-
-```text
-            |------|| C0 ------|
-            |                  |
----o--------|                  |--------o---
-            |                  |
-            |---R1---L1---C1---|
-```
-
-## Equivalent Circuit Evaluation
-
-If you need the modeled impedance directly, use:
-
-```python
-z_model = imp.equivalent_impedance(1j*imp.angular_frequency)
-```
-
-The argument is the complex frequency `s`, typically `jω`.
-
-## Bundled Sample Data
-
-The package includes four sample datasets accessible through `get_data()`:
-
-- `clean_resonant_data`
-- `clean_sweep_data`
-- `messy_sweep_data`
-- `messy_resonant_data`
-
-Example:
-
-```python
-from piezolab import get_data
-
-frequency, magnitude, phase_deg = get_data("messy_sweep_data")
-```
-
-`get_data()` returns:
-
-- frequency array
-- impedance magnitude array
-- impedance phase array in degrees
-
-## Force Calibration
-
-`piezolab.sensing` calibrates `d33` from a charge amplifier's output voltage and a reference load-frame force recorded
-during the same test. The two records are aligned in time, resampled to a common rate, and fit with
-`V = (d33*N/Cf)*F`, where `N` is the number of discs and `Cf` is the feedback capacitance.
+Or from the command line:
 
 ```bash
 piezolab calibration -v voltage.csv -f force.csv -c 1.935e-6 -r 20.73e6 -n 10 -s 5
 ```
 
-`-c` is `Cf` in F, `-r` is `Rf` in ohms, `-n` is the number of discs, and `-s` (optional) is the op amp supply voltage.
-This prints a summary (including `d33` and the force-from-voltage factor) and plots the raw, aligned, and
-measured vs. predicted force. `examples/sensing_calibration.py` does the same in Python.
+![image not found](https://github.com/gabemorris12/piezolab/raw/master/images/sensing_calibration.png)
+
+## Impedance Analysis
+
+`Impedance(frequency, impedance_magnitude, impedance_phase_deg)` takes the frequency in Hz, the magnitude in ohms, and
+the phase in degrees. On creation it estimates the resonant (`fR`) and anti-resonant (`fA`) frequencies from the peaks
+of the real admittance and real impedance, then estimates the BVD parameters from them.
+
+The estimates can be refined with either fit:
+
+- `curve_fit()`: fits the real and imaginary parts of the impedance with `scipy.optimize.curve_fit`.
+- `least_squares_fit(resonance_weight=..., resonance_width=..., frequency_weights=...)`: a bounded least-squares fit
+  that can weight the points near resonance more heavily. This is the better choice for noisy data or when the
+  resonance region matters most.
+
+Both accept `off_res_cap` to constrain `C0`: `True` estimates it from the low-frequency points, and a float sets it
+directly. Pass a float if your low-frequency points are not far from resonance.
+
+`plot_real()` and `plot_impedance()` plot the measured response (the latter with the fitted model overlaid), and
+`summarize()` prints the parameters. Four sample datasets are available through `get_data()`: `clean_resonant_data`,
+`clean_sweep_data`, `messy_sweep_data`, and `messy_resonant_data`.
+
+The model assumes a single dominant resonance.
+
+## Force Calibration
+
+`piezolab.sensing` calibrates `d33` from a charge amplifier's output voltage and a reference load-frame force recorded
+during the same test. The two records do not need to be triggered together or sampled at the same rate:
+
+- `align()` finds the time offset between the records by cross-correlating their load and unload edges.
+- `resample()` puts both on a common time array over the span they share.
+- `fit()` fits `V = (d33*N/Cf)*F` through the origin, where `N` is the number of discs and `Cf` is the feedback
+  capacitance. Clipped samples, unloaded samples, and fast load edges are left out of the fit.
+- `predict_force(voltage)` converts a voltage to force with the fitted `d33`.
+
+On the command line, `-c` is `Cf` in F, `-r` is `Rf` in ohms, `-n` is the number of discs, and `-s` (optional) is the
+op amp supply voltage.
 
 Assumptions:
 
@@ -249,41 +116,14 @@ Assumptions:
 
 ## Example Scripts
 
-The `examples/` folder shows a few typical workflows:
-
 - `examples/clean_data.py`: clean resonant data with weighted least-squares fitting
-- `examples/messy_data.py`: messy sweep data with automatically estimated off-resonance capacitance
-- `examples/messy_resonant_data.py`: messy resonant data with manually constrained off-resonance capacitance
+- `examples/messy_data.py`: messy sweep data with an automatically estimated off-resonance capacitance
+- `examples/messy_resonant_data.py`: messy resonant data with a manually set off-resonance capacitance
 - `examples/sensing_calibration.py`: `d33` force calibration from a voltage file and a force file
-
-## Notes and Assumptions
-
-- Input data should represent a single dominant resonance suitable for a BVD approximation.
-- The automatic off-resonance capacitance estimate assumes the first low-frequency points are sufficiently far from
-  resonance.
-- If your low-frequency region is not truly off resonance, pass `off_res_cap` manually instead of relying on automatic
-  estimation.
-- `least_squares_fit()` validates custom `frequency_weights` shape and rejects invalid resonance weighting parameters.
-- Resonance detection is based on maxima in real admittance (`fR`) and real impedance (`fA`).
-
-## Minimal Workflow
-
-```python
-from piezolab import Impedance
-
-imp = Impedance(frequency, magnitude, phase_deg)
-imp.resolve_resonance()
-imp.curve_fit()
-imp.summarize()
-```
 
 ## Dependencies
 
-PiezoLab depends on:
-
-- `numpy`
-- `matplotlib`
-- `scipy`
+`numpy`, `matplotlib`, and `scipy`.
 
 ## License
 
