@@ -8,22 +8,27 @@ from scipy.signal import correlate, correlation_lags
 
 
 class TimeSeries:
-    def __init__(self, time: np.ndarray, values: np.ndarray, source: str | Path = '', label: str = '', units: str = ''):
+    units = ''
+
+    def __init__(self, time: np.ndarray, values: np.ndarray, source: str | Path = '', label: str = ''):
         """
         Base container for a single channel of time-stamped data. ``VoltageData`` and ``ForceData`` inherit from this
         class so that the time handling (shifting, trimming, interpolating) is written once.
+
+        Units: time must be in seconds. ``VoltageData`` values must be in Volts (V) and ``ForceData`` values in Newtons
+        (N). No unit conversion is done anywhere, including in from_csv, so the data (or the CSV export) must already be
+        in these units. The units are fixed by each subclass and are what the plots show.
 
         :param time: Time array in seconds
         :param values: Measured values at each time stamp
         :param source: Path of the file the data was read from (empty if created from arrays)
         :param label: Name of the measured quantity (used for plot labels)
-        :param units: Units of the measured quantity (used for plot labels)
 
         Instance attributes:
         - time: Time array in seconds
         - values: Measured values at each time stamp
         - label: Name of the measured quantity
-        - units: Units of the measured quantity
+        - units: (class attribute) Units of the measured quantity, fixed by the subclass: 'V' or 'N'
         - source: Path of the file the data was read from (empty if created from arrays)
         - raw_time: Copy of the original time array. Not changed by shift or trim.
         - raw_values: Copy of the original values. Not changed by trim.
@@ -42,7 +47,6 @@ class TimeSeries:
         self.raw_time = np.array(time, copy=True)
         self.raw_values = np.array(values, copy=True)
         self.label = label
-        self.units = units
         self.source = source
 
         self.sample_rate = 1/np.mean(np.diff(self.time))
@@ -51,7 +55,8 @@ class TimeSeries:
     @classmethod
     def from_csv(cls, path: str | Path, time_column=0, value_column=1, **kwargs):
         """
-        Read the data from a raw CSV file.
+        Read the data from a raw CSV file. The time column must be in seconds and the value column in the units of the
+        class (V for VoltageData, N for ForceData). The values are read as they are, with no unit conversion.
 
         :param path: Path to the CSV file.
         :param time_column: Index of the column containing the time stamps.
@@ -147,6 +152,8 @@ class TimeSeries:
 
 
 class VoltageData(TimeSeries):
+    units = 'V'
+
     def __init__(self, time: np.ndarray, voltage: np.ndarray, source: str | Path = '',
                  supply_voltage: float | None = None, **kwargs):
         """
@@ -158,6 +165,9 @@ class VoltageData(TimeSeries):
             V = d33*N*F/Cf
 
         and below the passband the output decays with the time constant tau = Rf*Cf.
+
+        Expected units: time in seconds, voltage in Volts (V), Cf in Farads and Rf in Ohms. For a PicoScope export, set
+        the scope to save time in s and the channel in V, not ms or mV.
 
         :param time: Time array in seconds
         :param voltage: Amplifier output voltage in Volts
@@ -179,7 +189,7 @@ class VoltageData(TimeSeries):
         - compensate_droop: Undo the exponential decay caused by Rf.
         - saturated: Find the samples where the output is clipped at 0 V or at the supply voltage.
         """
-        super().__init__(time, voltage, source=source, label='Voltage', units='V')
+        super().__init__(time, voltage, source=source, label='Voltage')
         self.feedback_capacitance = kwargs['feedback_capacitance']
         self.feedback_resistance = kwargs['feedback_resistance']
         self.supply_voltage = supply_voltage
@@ -220,9 +230,14 @@ class VoltageData(TimeSeries):
 
 
 class ForceData(TimeSeries):
+    units = 'N'
+
     def __init__(self, time: np.ndarray, force: np.ndarray, source: str | Path = ''):
         """
         Reference force from a load frame (for example, a Frank Bacon machine). Compression is positive.
+
+        Expected units: time in seconds and force in Newtons (N). If the load frame exports kN or lbf, convert the
+        column to N before using it.
 
         :param time: Time array in seconds
         :param force: Load in Newtons
@@ -234,7 +249,7 @@ class ForceData(TimeSeries):
         Instance methods (in addition to TimeSeries):
         - from_csv: (classmethod) Read a Frank Bacon CSV export.
         """
-        super().__init__(time, force, source=source, label='Force', units='N')
+        super().__init__(time, force, source=source, label='Force')
 
     @property
     def force(self) -> np.ndarray:
@@ -248,6 +263,9 @@ class ForceCalibration:
         up in time and put on a common time array before fitting
 
             V = (d33*N/Cf)*F
+
+        Expected units: the voltage record in V, the force record in N and both time arrays in seconds (see TimeSeries).
+        The results are then d33 in C/N, the sensitivity in V/N and predicted force in N.
 
         :param voltage_data: Amplifier output voltage
         :param force_data: Reference force from the load frame
